@@ -1,4 +1,4 @@
-# LLM local sin censura en una RTX 5070 de 12 GB
+# Inkling 2 Mini Uncensored en una RTX 5070 de 12 GB
 
 Despliegue de un modelo de 26B en una gráfica de 12 GB, con llama.cpp y Open
 WebUI. Objetivo: un asistente local uncensored, sin APIs externas y sin que
