@@ -160,7 +160,7 @@ objetos. Y se evalúa de un vistazo.
 
 | Antes de aplicar los parámetros | Después de aplicar los parámetros |
 |:---:|:---:|
-| ![Antes](assets/pelicano-antes.png) | ![Después](assets/pelicano-despues.png) |
+| ![Antes](screenshots/pelicano-antes.png) | ![Después](screenshots/pelicano-despues.png) |
 
 **Antes:** sin cuadro de bicicleta, sin manillar ni sillín, el pájaro flota sin
 apoyo, las patas no alcanzan los pedales, hay un trazo suelto sin función.
