@@ -17,7 +17,7 @@ REM ---------------------------------------------------------------------------
   -t 12 ^
   -n 32768 ^
   --parallel 1 ^
-  --cache-ram 0 ^
+  --cache-ram 4096 ^
   --no-reasoning-preserve ^
   --chat-template-kwargs "{\"reasoning_effort\":\"medium\"}" ^
   --temp 1.0 ^
@@ -25,7 +25,7 @@ REM ---------------------------------------------------------------------------
   --top-k 20 ^
   --jinja ^
   --alias inkling2 ^
-  --api-key x ^
+  --api-key PEGA_TU_CLAVE ^
   --host 0.0.0.0 ^
   --port 8080
 
