@@ -25,7 +25,7 @@ REM ---------------------------------------------------------------------------
   --top-k 20 ^
   --jinja ^
   --alias inkling2 ^
-  --api-key CAMBIA-ESTA-CLAVE ^
+  --api-key x ^
   --host 0.0.0.0 ^
   --port 8080
 
