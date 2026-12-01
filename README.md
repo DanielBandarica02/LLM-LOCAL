@@ -4,7 +4,12 @@ Despliegue de un modelo de 26B en una gráfica de 12 GB, con llama.cpp y Open
 WebUI. Objetivo: un asistente local uncensored, sin APIs externas y sin que
 nada salga de la máquina.
 
-Rendimiento final: **38-41 t/s**, 64K de contexto, 11,4 GB de VRAM.
+Acabó en **dos configuraciones** del mismo modelo, según para qué se use:
+
+| | Uso | Contexto | Velocidad | VRAM libre |
+|---|---|---|---|---|
+| **64K** | Chat general, con visión | 65.536 | 39 t/s | 617 MiB |
+| **128K** | Agentes autónomos | 131.072 | 29,5 t/s | 1.487 MiB |
 
 ---
 
@@ -26,8 +31,8 @@ variante `AD-Q4_K` (16,53 GB).
 
 Elegido por arquitectura, no por tamaño:
 
-- **26.400 M parámetros totales, 3.400 M activos** por token (MoE, 128 expertos,
-  top-8).
+- **26.400 M parámetros totales, 3.400 M activos** por token (MoE, 128 expertos
+  por capa, top-8).
 - **MoE con bucle**: 24 capas almacenadas, pero las capas **6-17 se ejecutan
   tres veces por token**. 48 capas aplicadas con el coste en memoria de 24.
 - Atención de ventana deslizante (1024) en 20 capas. Atención global solo en
@@ -43,10 +48,6 @@ bucle le da profundidad efectiva por encima de su tamaño nominal.
 | Bits por peso | ~4,8 |
 | Divergencia KL vs BF16 | 0,0115 |
 | Acuerdo en token top-1 | 95,6 % |
-
-Q6_K (24 GB) obliga a mandar demasiados expertos a RAM y el ancho de banda
-anula la ganancia. Q3 pierde calidad visible sin ganar velocidad, porque el
-cuello de botella no es el tamaño en VRAM.
 
 ### Abliterated vs uncensored
 
@@ -69,21 +70,45 @@ también la atención, que se usa en todos los tokens. La alternativa es
 descargar **solo expertos** con `-ot`.
 
 Clave específica de este modelo: las capas 6-17 corren tres veces por token, así
-que sus expertos se consultan el triple. Esas se quedan en VRAM. A RAM van las
-capas 0-5 y 18-23:
+que sus expertos se consultan el triple. Esas interesa dejarlas en VRAM.
 
 ```
 -ot "blk\.([0-5]|1[89]|2[0-3])\.ffn_.*_exps=CPU"
 ```
 
 Entre un **20 y un 35 % más rápido** que `-ncmoe 12`, que reparte sin mirar qué
-capas descarga.
-
-Reparto resultante: ~10 GB en VRAM, ~14-15 GB en RAM.
+capas descarga. Reparto resultante: unos 10 GB de pesos en VRAM y unos 6,5 GB
+en RAM del sistema.
 
 ---
 
-## Contexto
+## Las dos configuraciones
+
+Diferencias, seis líneas:
+
+| Parámetro | 64K | 128K | Por qué |
+|---|---|---|---|
+| `-c` | `65536` | `131072` | El contexto |
+| `-ub` | `128` | `64` | El búfer de cómputo escala con contexto × micro-lote |
+| `-ot` | `([0-5]\|1[89]\|2[0-3])` | `([0-6]\|1[7-9]\|2[0-3])` | 12 capas de expertos en CPU frente a 14 |
+| `--mmproj` | sí | **no** | ~640 MiB que solo sirven para procesar imágenes |
+| `-t` | `16` | `12` | Dejar hilos libres a una VM que corre en paralelo |
+
+Lo que **no** cambia, que es lo que define la calidad:
+
+```
+-ngl 99                  todas las capas a GPU, el reparto fino lo hace -ot
+-fa on                   flash attention
+-ctk q8_0 / -ctv q8_0    caché KV a 8 bits, no a 4
+reasoning_effort medium
+temp 1.0 / top-p 0.95 / top-k 20
+```
+
+La caché KV en `q8_0` en las dos es deliberado. Bajarla a `q4_0` habría
+liberado memoria de sobra y hecho el 128K trivial, pero degrada justo la
+recuperación en contextos largos, que es lo que se está comprando.
+
+### Cómo se llega a 128K
 
 El búfer de cómputo escala así:
 
@@ -91,13 +116,45 @@ El búfer de cómputo escala así:
 2 × 24 cabezas × contexto × micro-batch × 4 bytes
 ```
 
-Doblar el contexto y partir `-ub` por la mitad deja el búfer igual, pero la
-**caché KV de las cuatro capas con atención global sigue creciendo linealmente**
-y eso no entra en la fórmula. Por eso 128K falla aunque el cálculo del búfer
-cuadre.
+Doblar el contexto y partir `-ub` por la mitad deja ese búfer igual. Pero la
+caché KV **de las cuatro capas con atención global sí crece linealmente**, y eso
+no entra en la fórmula. Por eso el primer intento de 128K falló: no por el
+búfer, sino por un término que faltaba en la cuenta.
 
-Configuración: **65.536 tokens, `-ub 128`, caché KV en `q8_0`** (la reduce a la
-mitad, requiere flash attention).
+Falló reservando **609,71 MiB**. Ese número resultó ser casi exactamente el
+tamaño del `mmproj`, el proyector multimodal de 639 MB que se carga para
+procesar imágenes y que un agente no usa. Quitarlo, más mandar dos capas de
+expertos extra a RAM, liberó más de lo que costó doblar el contexto.
+
+Y ahí está la clave arquitectónica: **solo 4 de las 24 capas tienen caché KV que
+crece**. Las otras 20 están topadas en su ventana de 1024 tokens y no se enteran
+de que has subido el contexto. En un modelo con atención global en las 24 capas,
+este salto habría sido imposible.
+
+### Lo que cuesta
+
+Medido generando el mismo prompt en las dos:
+
+| | 64K | 128K |
+|---|---|---|
+| Tokens generados | 15.170 | 12.950 |
+| Tiempo | 402 s | 439 s |
+| Media real | 37,74 t/s | 29,48 t/s |
+| VRAM en uso | 11.610 MiB | 10.740 MiB |
+| VRAM libre | 617 MiB | 1.487 MiB |
+
+Un 22 % menos de velocidad por el doble de contexto y 870 MiB más de margen.
+
+Hay un efecto secundario que no esperaba: **la configuración de 128K va plana**.
+Su `tg_3s` se mantiene entre 28,7 y 30,0 durante toda la generación, mientras la
+de 64K baila entre 35,5 y 41,4.
+
+La explicación es el enrutado de expertos. En la de 64K, cuando los 8 expertos
+que tocan están en VRAM sube a 41 y cuando caen en RAM baja a 35. Con 14 capas
+en CPU en vez de 12, una proporción mayor del cálculo acaba en CPU pase lo que
+pase, y la suerte del enrutado deja de importar. Pierdes los picos buenos pero
+ganas previsibilidad, que para un agente encadenando decenas de llamadas es una
+propiedad útil: puedes estimar cuánto va a tardar.
 
 ---
 
@@ -105,10 +162,11 @@ mitad, requiere flash attention).
 
 | Prueba | Resultado |
 |---|---|
-| Barrido de hilos | Óptimo en `-t 16` |
-| 11 vs 12 capas de expertos en CPU | Diferencia dentro del ruido. Elegida 12 por 899 MiB de margen |
+| Barrido de hilos | Óptimo en `-t 16` sin otras cargas |
+| 11 vs 12 capas de expertos en CPU | Diferencia dentro del ruido. Elegida 12 por el margen de VRAM |
 | `-ncmoe 12` vs `-ot` manual | `-ot` entre 20 y 35 % más rápido |
-| Contexto 131072 | Falla al reservar 609,71 MiB |
+| Contexto 131072 con `mmproj` | Falla al reservar 609,71 MiB |
+| Contexto 131072 sin `mmproj` y con 14 capas en CPU | Funciona, con 1.487 MiB libres |
 | Cuantización Q3 | Calidad peor, velocidad igual |
 | Cuantización Q6_K | No cabe sin hundir el rendimiento |
 | Caché KV en q8_0 | Mitad de memoria, sin pérdida apreciable |
@@ -122,9 +180,11 @@ mitad, requiere flash attention).
   1.000 tokens.
 - **El dato válido es `tg_3s`**, la media móvil de 3 segundos.
 
-La velocidad oscila entre 32 y 40 t/s dentro de una misma generación. No es
-ruido: es el enrutado de expertos. Según el contenido, los expertos activos
-caen en VRAM o en RAM.
+Y una advertencia sobre comparar calidad entre configuraciones: **no se puede**.
+Los pesos, la cuantización y el muestreo son idénticos; `-ot`, `-ub` y `-c` solo
+cambian dónde se calcula y cuánto cabe, no la distribución de probabilidades.
+Cualquier diferencia que veas entre dos salidas es varianza de ejecución, que en
+este prompt es enorme.
 
 ---
 
@@ -191,52 +251,38 @@ visible.
 Ejecución medida en `high`:
 
 ```
-17.428 tokens · 508 s · 34,33 t/s de media · 20.693 de contexto al acabar
+15.428 tokens · 508 s · 37,73 t/s de media
 ```
 
----
-
-## Limitaciones del hardware
-
-**VRAM de 12 GB.** 11,4 GB en uso, 899 MiB de margen. Todo lo que no cabe se va
-a RAM y cuesta velocidad.
-
-**DDR4-3200, no DDR5.** ~51 GB/s frente a ~96. Cada token enrutado a un experto
-en RAM paga ese peaje. **Es el cuello de botella real del montaje.** XMP ya
-activo, PCIe a Gen4 x16 sin degradar: no queda nada que rascar.
-
-**La generación está limitada por ancho de banda, no por cómputo.** Durante una
-generación: GPU al 45 %, CPU al 81 %. La gráfica espera a que lleguen los pesos.
-
-**El contexto cuesta velocidad según se llena.** 40 t/s al empezar, 32 t/s a los
-20.000 tokens. Es la caché KV creciendo en las capas de atención global.
-
-**La memoria compartida de Windows no avisa.** Al pasarte de VRAM no hay error:
-derrama a RAM del sistema y todo se ralentiza. Hay que vigilar el contador
-*Memoria de GPU compartida* del Administrador de tareas.
+El modelo escala el razonamiento a la dificultad: una llamada a herramienta se
+resuelve en 88 tokens aunque el servidor esté en `medium`.
 
 ---
 
 ## Configuración final
 
-Fichero completo en [`config/start-inkling.bat`](config/start-inkling.bat).
+Ficheros completos en [`config/`](config/).
+
+**[`start-inkling-64k.bat`](config/start-inkling-64k.bat)** — chat general
 
 ```
-Modelo        Inkling-2-Mini-Uncensored-AD-Q4_K  (16,53 GB)
-Binario       llama.cpp Unsloth b12827
 Contexto      65.536, caché KV q8_0, flash attention
 Offload       12 capas de expertos en CPU (0-5, 18-23)
-Micro-batch   128
-Hilos         16
-Salida máx.   32.768
-Sampling      temp 1.0, top-p 0.95, top-k 20
+Micro-batch   128     Hilos 16     mmproj cargado
+37,7 t/s  ·  11.610 MiB de VRAM
 ```
 
+**[`start-inkling-128k.bat`](config/start-inkling-128k.bat)** — agentes
+
 ```
-38-41 t/s   respuestas cortas
-34 t/s      sostenido en generaciones de 17.000 tokens
-11,4 GB     de VRAM de 12
+Contexto      131.072, caché KV q8_0, flash attention
+Offload       14 capas de expertos en CPU (0-6, 17-23)
+Micro-batch   64      Hilos 12     sin mmproj
+29,5 t/s  ·  10.740 MiB de VRAM
 ```
+
+Comunes a las dos: `Inkling-2-Mini-Uncensored-AD-Q4_K`, llama.cpp Unsloth
+b12827, salida máxima 32.768 tokens, temp 1.0, top-p 0.95, top-k 20.
 
 ---
 
