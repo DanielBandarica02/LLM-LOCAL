@@ -2,7 +2,6 @@
 REM ---------------------------------------------------------------------------
 REM Inkling 2 Mini en una RTX 5070 de 12 GB -- configuracion de 64K
 REM Uso general: chat, con soporte de imagenes.
-REM Ajusta las rutas y la clave de API antes de usarlo.
 REM ---------------------------------------------------------------------------
 
 "C:\llama-unsloth\llama-server.exe" ^
