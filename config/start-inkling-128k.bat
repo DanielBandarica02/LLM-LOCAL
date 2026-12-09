@@ -2,7 +2,7 @@
 REM ---------------------------------------------------------------------------
 REM Inkling 2 Mini en una RTX 5070 de 12 GB -- configuracion de 128K
 REM Para agentes autonomos: el doble de contexto a cambio de un 22% de velocidad.
-REM Sin mmproj: no procesa imagenes, y esos ~640 MB son los que hacen que quepa.
+REM Sin mmproj: no procesa imagenes.
 REM ---------------------------------------------------------------------------
 
 "C:\llama-unsloth\llama-server.exe" ^
