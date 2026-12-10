@@ -286,7 +286,7 @@ derrama a RAM del sistema y todo se ralentiza. Hay que vigilar el contador
 
 ## Configuración final
 
-**[`start-inkling-64k.bat`](../main/config/start-inkling.bat)** — chat general
+**[`start-inkling-64k.bat`](../config/start-inkling.bat)** — chat general
 
 ```
 Contexto      65.536, caché KV q8_0, flash attention
