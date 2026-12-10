@@ -66,7 +66,7 @@ parte también está documentada.
 ## Modelos probados
 
 | Modelo | Ficha |
-|---|---|---|
+|---|---|
 | Inkling 2 Mini Uncensored | [`docs/inkling-2-mini.md`](docs/inkling-2-mini.md) |
 
 ---
