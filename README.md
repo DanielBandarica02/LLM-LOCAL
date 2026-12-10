@@ -1,294 +1,235 @@
-# Inkling 2 Mini Uncensored en una RTX 5070 de 12 GB
+# LLM local
 
-Despliegue de un modelo de 26B en una gráfica de 12 GB, con llama.cpp y Open
-WebUI. Objetivo: un asistente local uncensored, sin APIs externas y sin que
-nada salga de la máquina.
+Proyecto para aprender a ejecutar modelos de lenguaje en mi propio hardware:
+cómo se descargan, cómo están construidos por dentro, y por qué uno de 26.000
+millones de parámetros cabe en una gráfica de 12 GB y otro de tamaño parecido
+no.
 
-Acabó en **dos configuraciones** del mismo modelo, según para qué se use:
-
-| | Uso | Contexto | Velocidad | VRAM libre |
-|---|---|---|---|---|
-| **64K** | Chat general, con visión | 65.536 | 39 t/s | 617 MiB |
-| **128K** | Agentes autónomos | 131.072 | 29,5 t/s | 1.487 MiB |
-
----
-
-## Hardware
+No es una guía para copiar y pegar. Es lo que he ido entendiendo midiendo sobre
+mi propia máquina, con los números reales que me ha dado.
 
 | | |
 |---|---|
-| CPU | Intel i7-12700KF — 12 núcleos, 20 hilos |
-| GPU | NVIDIA RTX 5070 — 12 GB |
-| RAM | 32 GB DDR4-3200 |
-| SO | Windows 11 |
+| **Fundamentos** | 
+| **Modelos probados** | [`docs/`](docs/) |
+| **Configuraciones** | [`config/`](config/) |
 
 ---
 
-## Modelo
+## Mi hardware
 
-[Inkling 2 Mini Uncensored](https://huggingface.co/AtomicChat/Inkling-2-Mini-Uncensored-GGUF),
-variante `AD-Q4_K` (16,53 GB).
+Todo lo que hay aquí está medido sobre este equipo. Los números no se
+trasladan a otro sin ajustar.
 
-Elegido por arquitectura, no por tamaño:
-
-- **26.400 M parámetros totales, 3.400 M activos** por token (MoE, 128 expertos
-  por capa, top-8).
-- **MoE con bucle**: 24 capas almacenadas, pero las capas **6-17 se ejecutan
-  tres veces por token**. 48 capas aplicadas con el coste en memoria de 24.
-- Atención de ventana deslizante (1024) en 20 capas. Atención global solo en
-  las capas 5, 11, 17 y 23.
-
-Un denso de 26B movería 26.000 M de pesos por token. Este mueve 3.400 M, y el
-bucle le da profundidad efectiva por encima de su tamaño nominal.
-
-### Por qué Q4_K
-
-| Métrica | Valor |
-|---|---|
-| Bits por peso | ~4,8 |
-| Divergencia KL vs BF16 | 0,0115 |
-| Acuerdo en token top-1 | 95,6 % |
-
-### Abliterated vs uncensored
-
-Comparé dos variantes del mismo modelo base:
-
-| | Método |
-|---|---|
-| `orcarouter/...-abliterated` | Ablación completa en BF16 |
-| `AtomicChat/...-Uncensored` | LoRA de rango 1 sobre 49 puntos de escritura del residual stream |
-
-Me quedé con la segunda: la intervención es más quirúrgica y degrada menos el
-razonamiento, que es lo que me interesaba conservar.
-
----
-
-## Reparto VRAM / RAM
-
-16,5 GB no caben en 12 GB. Bajar `-ngl` descarga capas enteras y manda a RAM
-también la atención, que se usa en todos los tokens. La alternativa es
-descargar **solo expertos** con `-ot`.
-
-Clave específica de este modelo: las capas 6-17 corren tres veces por token, así
-que sus expertos se consultan el triple. Esas interesa dejarlas en VRAM.
-
-```
--ot "blk\.([0-5]|1[89]|2[0-3])\.ffn_.*_exps=CPU"
-```
-
-Entre un **20 y un 35 % más rápido** que `-ncmoe 12`, que reparte sin mirar qué
-capas descarga. Reparto resultante: unos 10 GB de pesos en VRAM y unos 6,5 GB
-en RAM del sistema.
-
----
-
-## Las dos configuraciones
-
-Diferencias, seis líneas:
-
-| Parámetro | 64K | 128K | Por qué |
-|---|---|---|---|
-| `-c` | `65536` | `131072` | El contexto |
-| `-ub` | `128` | `64` | El búfer de cómputo escala con contexto × micro-lote |
-| `-ot` | `([0-5]\|1[89]\|2[0-3])` | `([0-6]\|1[7-9]\|2[0-3])` | 12 capas de expertos en CPU frente a 14 |
-| `--mmproj` | sí | **no** | ~640 MiB que solo sirven para procesar imágenes |
-| `-t` | `16` | `12` | Dejar hilos libres a una VM que corre en paralelo |
-
-Lo que **no** cambia, que es lo que define la calidad:
-
-```
--ngl 99                  todas las capas a GPU, el reparto fino lo hace -ot
--fa on                   flash attention
--ctk q8_0 / -ctv q8_0    caché KV a 8 bits, no a 4
-reasoning_effort medium
-temp 1.0 / top-p 0.95 / top-k 20
-```
-
-La caché KV en `q8_0` en las dos es deliberado. Bajarla a `q4_0` habría
-liberado memoria de sobra y hecho el 128K trivial, pero degrada justo la
-recuperación en contextos largos, que es lo que se está comprando.
-
-### Cómo se llega a 128K
-
-El búfer de cómputo escala así:
-
-```
-2 × 24 cabezas × contexto × micro-batch × 4 bytes
-```
-
-Doblar el contexto y partir `-ub` por la mitad deja ese búfer igual. Pero la
-caché KV **de las cuatro capas con atención global sí crece linealmente**, y eso
-no entra en la fórmula. Por eso el primer intento de 128K falló: no por el
-búfer, sino por un término que faltaba en la cuenta.
-
-Falló reservando **609,71 MiB**. Ese número resultó ser casi exactamente el
-tamaño del `mmproj`, el proyector multimodal de 639 MB que se carga para
-procesar imágenes y que un agente no usa. Quitarlo, más mandar dos capas de
-expertos extra a RAM, liberó más de lo que costó doblar el contexto.
-
-Y ahí está la clave arquitectónica: **solo 4 de las 24 capas tienen caché KV que
-crece**. Las otras 20 están topadas en su ventana de 1024 tokens y no se enteran
-de que has subido el contexto. En un modelo con atención global en las 24 capas,
-este salto habría sido imposible.
-
-### Lo que cuesta
-
-Medido generando el mismo prompt en las dos:
-
-| | 64K | 128K |
+| | | Qué limita |
 |---|---|---|
-| Tokens generados | 15.170 | 12.950 |
-| Tiempo | 402 s | 439 s |
-| Media real | 37,74 t/s | 29,48 t/s |
-| VRAM en uso | 11.610 MiB | 10.740 MiB |
-| VRAM libre | 617 MiB | 1.487 MiB |
+| GPU | NVIDIA RTX 5070, 12 GB | Cuánto modelo cabe en memoria rápida |
+| CPU | Intel i7-12700KF, 12 núcleos, 20 hilos | Lo que se calcula fuera de la gráfica |
+| RAM | 32 GB DDR4-3200, ~51 GB/s | **El cuello de botella real** |
+| SO | Windows 11 | |
 
-Un 22 % menos de velocidad por el doble de contexto y 870 MiB más de margen.
-
-Hay un efecto secundario que no esperaba: **la configuración de 128K va plana**.
-Su `tg_3s` se mantiene entre 28,7 y 30,0 durante toda la generación, mientras la
-de 64K baila entre 35,5 y 41,4.
-
-La explicación es el enrutado de expertos. En la de 64K, cuando los 8 expertos
-que tocan están en VRAM sube a 41 y cuando caen en RAM baja a 35. Con 14 capas
-en CPU en vez de 12, una proporción mayor del cálculo acaba en CPU pase lo que
-pase, y la suerte del enrutado deja de importar. Pierdes los picos buenos pero
-ganas previsibilidad, que para un agente encadenando decenas de llamadas es una
-propiedad útil: puedes estimar cuánto va a tardar.
+La RAM está en negrita a propósito. Tardé en entender que era la pieza que
+mandaba.
 
 ---
 
-## Pruebas realizadas
+## 1. Un modelo es un fichero, y la pregunta no es si cabe
 
-| Prueba | Resultado |
+Un modelo descargado es un fichero de pesos. El mío ocupa 16,53 GB y mi gráfica
+tiene 12 GB, así que la pregunta obvia es "no cabe, ¿verdad?".
+
+La pregunta correcta es otra: **qué parte vive en la VRAM y qué parte en la RAM
+del sistema**.
+
+```
+VRAM   rápida (cientos de GB/s), poca     -> lo que se usa en cada token
+RAM    lenta (~51 GB/s), mucha            -> lo que se usa de vez en cuando
+```
+
+Un modelo puede estar repartido entre las dos. Lo que decide si eso funciona o
+se arrastra es **cuánto hay que leer de la parte lenta en cada token**, y eso
+depende de la arquitectura.
+
+---
+
+## 2. Cuantización: cuántos bits por peso
+
+Los modelos se entrenan en 16 bits por peso. Cuantizar es guardarlos con menos.
+
+```
+BF16     16 bits    tamaño completo
+Q8_0      8 bits    la mitad
+Q6_K     ~6,5 bits
+Q4_K     ~4,8 bits  <- el que uso
+IQ3_S    ~3,4 bits
+IQ3_XXS  ~3,1 bits
+```
+
+Menos bits significa menos memoria y menos ancho de banda, a cambio de
+precisión. Lo que no es obvio es **cómo saber cuánta precisión pierdes**, y hay
+dos métricas que lo dicen mejor que la perplejidad:
+
+| Métrica | Qué mide |
 |---|---|
-| Barrido de hilos | Óptimo en `-t 16` sin otras cargas |
-| 11 vs 12 capas de expertos en CPU | Diferencia dentro del ruido. Elegida 12 por el margen de VRAM |
-| `-ncmoe 12` vs `-ot` manual | `-ot` entre 20 y 35 % más rápido |
-| Contexto 131072 con `mmproj` | Falla al reservar 609,71 MiB |
-| Contexto 131072 sin `mmproj` y con 14 capas en CPU | Funciona, con 1.487 MiB libres |
-| Cuantización Q3 | Calidad peor, velocidad igual |
-| Cuantización Q6_K | No cabe sin hundir el rendimiento |
-| Caché KV en q8_0 | Mitad de memoria, sin pérdida apreciable |
-| ShadowPlay desactivado | VRAM en reposo de 779 a 614 MiB |
-| WSL limitado en `.wslconfig` | Deja de competir por la RAM |
+| **Divergencia KL vs BF16** | Cuánto se desvía la distribución de probabilidades del original. Por debajo de 0,02 es casi indistinguible |
+| **Acuerdo en el token top-1** | De cada 100 tokens, en cuántos elige el mismo que el modelo sin cuantizar |
 
-### Cómo medir
+De mi modelo, comparando dos cuantizaciones del mismo fichero:
 
-- El `tg128` de `llama-bench` cae dentro de la zona de calentamiento. No sirve.
-- El `tg` acumulado del log del servidor arranca bajo y sube durante más de
-  1.000 tokens.
-- **El dato válido es `tg_3s`**, la media móvil de 3 segundos.
+```
+Q4_K     KLD 0,0115    acuerdo 95,6 %
+IQ3_S    KLD 0,0235    acuerdo 93,8 %
+```
 
-Y una advertencia sobre comparar calidad entre configuraciones: **no se puede**.
-Los pesos, la cuantización y el muestreo son idénticos; `-ot`, `-ub` y `-c` solo
-cambian dónde se calcula y cuánto cabe, no la distribución de probabilidades.
-Cualquier diferencia que veas entre dos salidas es varianza de ejecución, que en
-este prompt es enorme.
+El IQ3 duplica la divergencia. Eso **no se nota chateando**, porque la
+degradación aparece primero en recuerdo factual poco común, formato preciso
+(JSON, argumentos de herramientas), aritmética de varios pasos y recuperación
+en contexto largo. Por eso la impresión de uso engaña.
 
 ---
 
-## Por qué Unsloth
+## 3. Las capas, y por qué no todas cuestan lo mismo
 
-Mismo modelo, mismos flags, distinto compilado:
+Aquí está la parte que de verdad explica por qué un modelo entra y otro no.
 
-| Build | Generación | Prefill |
+Un modelo es una pila de capas, y cada capa hace dos cosas: **atención** (mirar
+los tokens anteriores) y **red feed-forward** (procesar lo que ha mirado).
+
+### La atención decide cuánta memoria come el contexto
+
+Hay tres formas de hacerla, y la diferencia es enorme:
+
+| Tipo | Qué guarda por token | Coste al subir el contexto |
 |---|---|---|
-| llama.cpp oficial b12839 | 35-36 t/s | 578 t/s |
-| **Unsloth b12827** | **38-41 t/s** | **708 t/s** |
+| **Global** | Todos los tokens anteriores | Crece en línea recta |
+| **Ventana deslizante** | Solo los últimos N (p. ej. 1024) | **Topado**, no crece |
+| **Lineal** | Un estado de tamaño fijo | **Constante**, no crece |
 
-Un 12 % sin tocar configuración. También desaparece un aviso del tokenizer sobre
-los tokens `eos`/`eog` presente en el build oficial.
+Eso que guarda se llama **caché KV**, y es lo que se come la VRAM cuando subes
+el contexto.
 
-**Aviso importante.** El zip portable de Unsloth incluye `ggml-cuda.dll` pero
-**no el runtime de CUDA**. El servidor arranca sin error y corre en CPU a
-8,94 t/s. Lo delata la columna `backend` de `llama-bench`. Se arregla copiando
-las DLL desde un build oficial:
+Mi modelo tiene 24 capas, de las cuales **solo 4 usan atención global**. Las
+otras 20 van con ventana deslizante de 1024 tokens. Por eso pude doblar el
+contexto de 64K a 128K y costó menos de 1 GB: 20 de 24 capas ni se enteraron.
 
-```powershell
-Get-ChildItem C:\llama -Filter "cu*.dll" | Copy-Item -Destination C:\llama-unsloth -Force
+En un modelo con atención global en todas sus capas, ese mismo salto habría
+sido imposible con 12 GB.
+
+### Los expertos deciden cuánto se lee por token
+
+Un modelo **denso** usa todos sus parámetros en cada token. Uno **MoE** (mezcla
+de expertos) divide la parte feed-forward de cada capa en muchas redes
+pequeñas, y un **router** elige unas pocas para cada token.
+
+```
+Mi modelo:  26.400 M totales  ->  3.400 M activos por token
+            128 expertos por capa, se activan 8
 ```
 
----
+Eso cambia las reglas. La mayor parte del peso está parada casi siempre, así
+que **puede vivir en RAM sin hundir la velocidad**. Un denso de 16 GB con el
+mismo reparto iría a 8-10 t/s porque tendría que recorrer todos sus pesos en
+cada token.
 
-## Benchmark: pelícano en bicicleta
+**El MoE no hace que quepa. Hace que no importe tanto que no quepa.**
 
-Prompt: `Generate an SVG of a pelican riding a bicycle`
+### La consecuencia práctica
 
-Exige razonamiento espacial, aritmética de coordenadas y conocimiento de ambos
-objetos. Y se evalúa de un vistazo.
+De ahí sale la decisión de reparto. La atención se usa siempre, así que va a
+VRAM. Los expertos se usan poco cada uno, así que son candidatos a RAM. En
+llama.cpp eso se hace con `-ot`, que trabaja a nivel de tensor, en vez de
+`-ngl`, que mueve capas enteras y se lleva la atención por delante.
 
-| Antes de aplicar los parámetros | Después de aplicar los parámetros |
-|:---:|:---:|
-| ![Antes](screenshots/pelicano-antes.png) | ![Después](screenshots/pelicano-despues.png) |
-
-**Antes:** sin cuadro de bicicleta, sin manillar ni sillín, el pájaro flota sin
-apoyo, las patas no alcanzan los pedales, hay un trazo suelto sin función.
-
-**Después:** cuadro en diamante con sus cinco tramos, ala apoyada en el
-manillar, patas sobre los pedales, plumas de cola y escena de fondo.
-
-Los dos parámetros responsables del salto:
-
-1. `-n` de 8192 a **32768**.
-2. Esfuerzo de razonamiento **explícito** en lugar del valor por defecto.
+Los detalles de cómo se escribe esa expresión están en la ficha de cada modelo.
 
 ---
 
-## Esfuerzo de razonamiento
+## 4. Dónde está el cuello de botella
 
-El razonamiento consume del **mismo presupuesto** que la respuesta. Con
-`-n 8192`, `high` se queda sin tokens a mitad del razonamiento y no emite nada
-visible.
+Dos fases distintas con límites distintos:
 
-| Esfuerzo | Tokens de razonamiento | Tiempo | Calidad |
+| Fase | Qué hace | Limitado por |
+|---|---|---|
+| **Prefill** | Procesar el prompt | **Cómputo** |
+| **Generación** | Escribir la respuesta | **Ancho de banda de memoria** |
+
+Que la generación esté limitada por ancho de banda explica lo que vi en el
+Administrador de tareas: **GPU al 45 %, CPU al 81 %**. La gráfica no iba
+sobrada, estaba esperando a que llegaran los pesos desde la RAM del sistema.
+
+Y de ahí sale el techo de mi equipo: tengo DDR4-3200 a unos 51 GB/s, no DDR5 a
+~90. Cada token que se enruta a un experto que vive en RAM paga ese peaje. El
+XMP ya estaba activo y el PCIe va a Gen4 x16 sin degradar, así que no quedaba
+nada que rascar.
+
+---
+
+## 5. Cómo medir sin engañarse
+
+Me equivoqué tres veces antes de dar un número por bueno.
+
+**El `tg128` de `llama-bench` no sirve.** 128 tokens caen de lleno en la zona de
+calentamiento.
+
+**El `tg` acumulado del log tampoco.** Empieza bajo y sube durante más de 1.000
+tokens, así que si lees pronto subestimas.
+
+**El dato válido es `tg_3s`**, la media móvil de tres segundos.
+
+**Y hay que comprobar en qué backend estás corriendo.** Perdí un rato con el
+modelo a 8,94 t/s: el binario tenía la librería de CUDA pero no el runtime,
+arrancaba sin error y corría en CPU. Lo delata la columna `backend` de
+`llama-bench`.
+
+Una cosa más: la velocidad **oscila dentro de una misma generación**, entre 32
+y 40 t/s en mi caso. No es ruido de medición, es el enrutado de expertos. Según
+el contenido que esté generando, los 8 expertos que toca activar caen en VRAM o
+en RAM.
+
+---
+
+## 6. De dónde se descargan
+
+Los modelos cuantizados para llama.cpp están en **Hugging Face** en formato
+**GGUF**, un fichero único que lleva pesos y metadatos.
+
+```bash
+pip install huggingface_hub
+hf download usuario/repositorio nombre-del-fichero.gguf --local-dir C:\models\destino
+```
+
+Cómo leer un nombre de fichero:
+
+```
+Inkling-2-Mini-Uncensored-AD-Q4_K.gguf
+└─ modelo ──┘ └─ variante ─┘ └ quant ┘
+```
+
+Y tres cosas que conviene mirar antes de descargar nada:
+
+- **El `mmproj`** es un fichero aparte, el proyector multimodal. Solo hace falta
+  si vas a enviar imágenes, y ocupa VRAM.
+- **Los `.sha256`**, si el repositorio los publica, para verificar la descarga.
+- **Que los metadatos cuadren.** He visto repositorios donde el número de
+  parámetros de la barra lateral no coincide con el nombre, o donde un IQ3 pesa
+  más que un Q4. No siempre es malicioso, pero es señal de descuido.
+
+---
+
+## 7. Modelos probados
+
+| Modelo | Arquitectura | Estado | Ficha |
 |---|---|---|---|
-| `low` | ~1.600 | segundos | Plana |
-| `medium` | 3.400 – 6.700 | 2 – 3 min | Correcta |
-| `high` | 11.000 – 17.400 | 5 – 8 min | La mejor |
-| `max` | >17.400 | >8 min | Detalle decorativo, sin mejora estructural |
-
-Ejecución medida en `high`:
-
-```
-15.428 tokens · 508 s · 37,73 t/s de media
-```
-
-El modelo escala el razonamiento a la dificultad: una llamada a herramienta se
-resuelve en 88 tokens aunque el servidor esté en `medium`.
+| Inkling 2 Mini Uncensored | MoE 26,4B / 3,4B activos, con bucle | En uso | [`docs/inkling-2-mini.md`](docs/inkling-2-mini.md) |
 
 ---
 
-## Configuración final
-
-Ficheros completos en [`config/`](config/).
-
-**[`start-inkling-64k.bat`](config/start-inkling-64k.bat)** — chat general
+## Estructura del repositorio
 
 ```
-Contexto      65.536, caché KV q8_0, flash attention
-Offload       12 capas de expertos en CPU (0-5, 18-23)
-Micro-batch   128     Hilos 16     mmproj cargado
-37,7 t/s  ·  11.610 MiB de VRAM
+.
+├── README.md       fundamentos y hardware (este documento)
+├── docs/           una ficha por modelo, con sus medidas
+├── config/         ficheros de arranque de llama-server
+└── screenshots/    capturas de las pruebas
 ```
-
-**[`start-inkling-128k.bat`](config/start-inkling-128k.bat)** — agentes
-
-```
-Contexto      131.072, caché KV q8_0, flash attention
-Offload       14 capas de expertos en CPU (0-6, 17-23)
-Micro-batch   64      Hilos 12     sin mmproj
-29,5 t/s  ·  10.740 MiB de VRAM
-```
-
-Comunes a las dos: `Inkling-2-Mini-Uncensored-AD-Q4_K`, llama.cpp Unsloth
-b12827, salida máxima 32.768 tokens, temp 1.0, top-p 0.95, top-k 20.
-
----
-
-## Referencias
-
-- [llama.cpp](https://github.com/ggml-org/llama.cpp) — arquitectura
-  `inkling2_loop` desde la build b12600
-- [Builds de Unsloth](https://github.com/unslothai/llama.cpp/releases)
-- [Open WebUI](https://github.com/open-webui/open-webui)
