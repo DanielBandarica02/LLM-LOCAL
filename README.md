@@ -65,9 +65,9 @@ parte también está documentada.
 
 ## Modelos probados
 
-| Modelo | Estado | Ficha |
+| Modelo | Ficha |
 |---|---|---|
-| Inkling 2 Mini Uncensored | En uso | [`docs/inkling-2-mini.md`](docs/inkling-2-mini.md) |
+| Inkling 2 Mini Uncensored | [`docs/inkling-2-mini.md`](docs/inkling-2-mini.md) |
 
 ---
 
@@ -75,8 +75,8 @@ parte también está documentada.
 
 ```
 .
-├── README.md       este documento
-├── docs/           una ficha por modelo
-├── config/         ficheros de arranque
-└── screenshots/    capturas de las pruebas
+├── README.md      
+├── docs/          
+├── config/        
+└── screenshots/    
 ```
