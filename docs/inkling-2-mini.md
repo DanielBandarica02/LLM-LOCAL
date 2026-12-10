@@ -1,9 +1,6 @@
 # Inkling 2 Mini Uncensored
 
-Un MoE de 26,4B en una RTX 5070 de 12 GB, con llama.cpp y Open WebUI. Los
-conceptos generales están en el [README](../README.md); aquí van las decisiones
-y las medidas de este modelo en concreto.
-
+Un MoE de 26,4B en una RTX 5070 de 12 GB, con llama.cpp y Open WebUI. 
 Acabó en **dos configuraciones** según el uso:
 
 | | Para qué | Contexto | Velocidad | VRAM libre |
