@@ -81,7 +81,6 @@ parte también está documentada.
 ## Estructura
 
 ```
-.
 ├── README.md       
 ├── docs/           
 ├── config/         
