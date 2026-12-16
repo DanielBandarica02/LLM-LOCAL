@@ -1,10 +1,25 @@
 # LLM local
 
-Proyecto personal para aprender a ejecutar modelos de lenguaje en mi propio
-ordenador, entendiendo lo que pasa por debajo en lugar de limitarme a lanzarlos.
+Despliegue de modelos de lenguaje en mi propio equipo, ajustados a lo que mi
+hardware admite: elegir el modelo, decidir el reparto a partir de su
+arquitectura, medirlo y documentarlo.
 
-Cada modelo que pruebo tiene su ficha en [`docs/`](docs/), con las decisiones
-que tomé, lo que medí y lo que no funcionó.
+Cada modelo tiene su ficha en [`docs/`](docs/) con las decisiones, las medidas y
+lo que no funcionó, y su fichero de arranque en [`config/`](config/).
+
+---
+
+## Modelos documentados
+
+| Modelo | Para qué lo uso | Contexto | Velocidad | Ficha |
+|---|---|---|---|---|
+| Qwen4-35B-A3B Cyber | Código y ciberseguridad | 64K | 54,0 t/s | [`docs/qwen4-35b-a3b.md`](docs/qwen4-35b-a3b.md) |
+| Inkling 2 Mini · 64K | Chat general, con visión | 64K | 37,7 t/s | [`docs/inkling-2-mini.md`](docs/inkling-2-mini.md) |
+| Inkling 2 Mini · 128K | Agentes autónomos | 128K | 29,5 t/s | [`docs/inkling-2-mini.md`](docs/inkling-2-mini.md) |
+
+Dos MoE de más de 25B en una gráfica de 12 GB, y tres configuraciones según el
+uso. Inkling tiene dos porque en su arquitectura el contexto se paga caro y hay
+que elegir; en Qwen4 no, y por eso le basta una. Cómo entran está en sus fichas.
 
 ---
 
@@ -36,7 +51,7 @@ hardware de sobra no hay nada que decidir.
 
 ---
 
-## Qué estoy aprendiendo
+## Qué he aprendido
 
 **Dónde vive un modelo cuando se ejecuta.** Un modelo no tiene por qué caber
 entero en la memoria de la gráfica. Puede repartirse entre esa memoria y la del
@@ -63,20 +78,12 @@ parte también está documentada.
 
 ---
 
-## Modelos probados
-
-| Modelo | Ficha |
-|---|---|
-| Inkling 2 Mini Uncensored | [`docs/inkling-2-mini.md`](docs/inkling-2-mini.md) |
-
----
-
 ## Estructura
 
 ```
 .
-├── README.md      
-├── docs/          
-├── config/        
+├── README.md       
+├── docs/           
+├── config/         
 └── screenshots/    
 ```
